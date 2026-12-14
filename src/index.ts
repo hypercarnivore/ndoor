@@ -492,6 +492,11 @@ program
     'Neighbors whose post histories to read (default from the preset: 0, 10, or 100); unread ones come first',
     parseCount,
   )
+  .option(
+    '--activity <pages>',
+    'Pages of your activity log to read (default from the preset: 1, 5, or 50); raise it once to backfill older comments',
+    parseCount,
+  )
   .option('--open-groups', 'Also read open groups nearby that you have not joined (skipped by default)')
   .option('--analyze', 'Then judge new posts and comments with Jev')
   .option('--db <path>', 'Graph database file', DEFAULT_GRAPH)
@@ -507,6 +512,7 @@ program
           recent?: number;
           profiles?: number;
           histories?: number;
+          activity?: number;
           analyze?: boolean;
         },
       ) => {
@@ -517,6 +523,7 @@ program
           ...(commandOptions.recent ? { newThreadDays: commandOptions.recent } : {}),
           ...(commandOptions.profiles ? { profiles: commandOptions.profiles } : {}),
           ...(commandOptions.histories ? { authorHistories: commandOptions.histories } : {}),
+          ...(commandOptions.activity ? { activityPages: commandOptions.activity } : {}),
           ...(commandOptions.openGroups ? { openGroups: true } : {}),
         };
         const analyzer = commandOptions.analyze ? buildAnalyzer() : null;
@@ -560,7 +567,7 @@ program
             `read ${sync.posts} posts from ${sync.feeds} feeds (${sync.feedsCaughtUp} caught up early, ` +
             `${sync.feedsSkipped} not due, ` +
             `${sync.adsDropped} ads dropped), ${sync.threads} threads, ${sync.profiles} profiles, ` +
-            `${sync.reactions} of your reactions · ${sync.requests} requests`,
+            `${sync.reactions} of your reactions, ${sync.yourComments} posts you commented on · ${sync.requests} requests`,
         );
         if (sync.commentsRemoved || sync.postsRemoved) {
           console.log(`removed since last seen: ${sync.postsRemoved} posts, ${sync.commentsRemoved} comments`);

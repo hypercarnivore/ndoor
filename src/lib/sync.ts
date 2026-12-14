@@ -6,7 +6,8 @@
  *   1. Feeds: main feed (both sorts), local news, home neighborhood, your groups,
  *      then expansion to the busiest neighborhoods, agencies, businesses seen, and
  *      the post histories of you and the most active neighbors.
- *   2. Your activity log (newest pages): your reactions, and posts to hydrate.
+ *   2. Your activity log (newest pages): your reactions, and the posts you commented on,
+ *      whose threads load first so replies to you are never crowded out.
  *   3. Threads: full comment trees for new, grown, or recent posts. Reloads are
  *      how deletions are detected.
  *   4. Profiles: neighbors, neighborhoods, and businesses not yet looked up.
@@ -165,6 +166,8 @@ export interface SyncStats {
   adsDropped: number;
   feeds: number;
   reactions: number;
+  /** Posts you commented on (from your activity log) that the graph had not caught up with. */
+  yourComments: number;
   threads: number;
   commentsRemoved: number;
   postsRemoved: number;
@@ -232,6 +235,7 @@ export async function syncGraph(api: SyncApi, store: GraphStore, options: SyncOp
     adsDropped: 0,
     feeds: 0,
     reactions: 0,
+    yourComments: 0,
     threads: 0,
     commentsRemoved: 0,
     postsRemoved: 0,
@@ -464,7 +468,7 @@ export async function syncGraph(api: SyncApi, store: GraphStore, options: SyncOp
     }
   });
 
-  // 2. Your activity log: reactions, plus ids of posts you touched for hydration.
+  // 2. Your activity log: reactions, plus the posts you commented on, for hydration.
   if (meId && me.secureUserId && limits.activityPages > 0) {
     const secureId = me.secureUserId;
     await phase('activity log', async () => {
@@ -481,7 +485,10 @@ export async function syncGraph(api: SyncApi, store: GraphStore, options: SyncOp
         if (next.done) break;
         stats.requests += 1;
         const { activities } = next.value;
-        const added = await store.transaction(() => store.ingestReactions(meId, activities, now()));
+        const { reactions, comments } = await store.transaction(() => store.ingestActivity(meId, activities, now()));
+        stats.reactions += reactions;
+        stats.yourComments += comments;
+        const added = reactions + comments;
         fresh += added;
         // Newest first: a page with nothing new means the rest is already stored.
         if (added === 0) {
@@ -489,7 +496,6 @@ export async function syncGraph(api: SyncApi, store: GraphStore, options: SyncOp
           break;
         }
       }
-      stats.reactions += fresh;
       await ran('activity', fresh);
     });
   }

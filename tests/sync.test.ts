@@ -186,6 +186,59 @@ describe('syncGraph', () => {
     expect(await loaded(null)).toEqual(['post:post_A']);
   });
 
+  it('loads the threads you commented on first, with the replies to you, even when old and quiet', async () => {
+    // Six weeks after the posts were made: Q is old, showed no comments in the feed, and P is busier.
+    const later = () => '2026-11-21T08:00:00.000Z';
+    const busy = mapped('P');
+    busy.commentCount = 9;
+    const quiet = mapped('Q', [], author('Joe', 5));
+    quiet.commentCount = 0;
+    const withReply = mapped(
+      'Q',
+      [
+        comment(1, 'Is this a scam?', { author: author('Me', 42) }),
+        comment(2, 'No, it is legit', { author: author('Joe', 5), mentions: [42] }),
+      ],
+      author('Joe', 5),
+    );
+    let activity = [{ kind: 'comment' as const, postId: 'post_Q', at: '2026-11-20T10:00:00Z', summary: '' }];
+    const { api, calls } = fakeApi({
+      async *feedPages(source: FeedSource) {
+        if (source.kind === 'main') yield page([busy, quiet]);
+      },
+      async *activityPages() {
+        yield { activities: activity, nextBefore: null, counts: null };
+      },
+      async post(postId) {
+        calls.push(`post:${postId}`);
+        return postId === 'post_Q' ? withReply : mapped(postId.replace('post_', ''));
+      },
+    });
+    const limits = { ...LIMITS, threads: 1, newThreadDays: null };
+    const stats = await syncGraph(api, store, { limits, now: later });
+
+    expect(stats.yourComments).toBe(1);
+    expect(calls.filter((call) => call.startsWith('post:'))).toEqual(['post:post_Q']);
+    const thread = await store.run(
+      `MATCH (u:User)-[:COMMENTED]->(c:Comment)-[:ON_POST]->(:Post {id: 'post_Q'})
+       RETURN u.id AS who, c.body AS body ORDER BY c.id`,
+    );
+    expect(thread).toEqual([
+      { who: 'user_42', body: 'Is this a scam?' },
+      { who: 'user_5', body: 'No, it is legit' },
+    ]);
+
+    // The same activity again does not requeue Q, so P gets the slot; a newer comment of yours does.
+    calls.length = 0;
+    await syncGraph(api, store, { limits, now: later });
+    expect(calls.filter((call) => call.startsWith('post:'))).toEqual(['post:post_P']);
+    // Your activity log is read at most hourly, so the next comment is seen on a later run.
+    activity = [{ kind: 'comment', postId: 'post_Q', at: '2026-11-21T09:30:00Z', summary: '' }];
+    calls.length = 0;
+    await syncGraph(api, store, { limits, now: () => '2026-11-21T10:00:00.000Z' });
+    expect(calls.filter((call) => call.startsWith('post:'))).toEqual(['post:post_Q']);
+  });
+
   it('stops cleanly at the request budget', async () => {
     const { api } = fakeApi();
     const stats = await syncGraph(api, store, { limits: { ...LIMITS, maxRequests: 3 }, now: NOW });

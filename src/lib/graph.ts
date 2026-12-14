@@ -41,7 +41,8 @@ export const NODE_TABLES: Record<string, string> = {
     tone DOUBLE, hostility DOUBLE, urgency DOUBLE, asksQuestion DOUBLE, accuses DOUBLE, themeSet STRING,
     placeScope STRING, placeScopeConfidence DOUBLE, placeSet STRING,
     politicsLevel STRING, politicsLevelConfidence DOUBLE, politicsLean STRING, politicsLeanConfidence DOUBLE,
-    politicsLeanScore DOUBLE, politicsSet STRING, nextThreadCheck TIMESTAMP, ${OBSERVED}`,
+    politicsLeanScore DOUBLE, politicsSet STRING, nextThreadCheck TIMESTAMP,
+    youCommentedAt TIMESTAMP, ${OBSERVED}`,
   Comment: `id STRING PRIMARY KEY, body STRING, createdAt TIMESTAMP, reactions INT64,
     reactionsByType STRING, isDeleted BOOLEAN, removedAt TIMESTAMP,
     jevVersion STRING, stance STRING, tone DOUBLE, hostility DOUBLE, helpful DOUBLE,
@@ -596,9 +597,13 @@ export class GraphStore {
        RETURN count(c) AS n`,
       { post: post.id, present, now },
     );
+    // Recheck after as long as the post (or your latest comment on it) has been around.
+    const [row] = await this.run('MATCH (p:Post {id: $post}) RETURN p.youCommentedAt AS you', { post: post.id });
     const at = Date.parse(now);
     const created = post.createdAt ? Date.parse(post.createdAt) : at;
-    const wait = Math.max(minHours * 3_600_000, at - (Number.isNaN(created) ? at : created));
+    const you = row?.you instanceof Date ? row.you.getTime() : Number.NaN;
+    const active = Math.max(Number.isNaN(created) ? at : created, Number.isNaN(you) ? 0 : you);
+    const wait = Math.max(minHours * 3_600_000, at - active);
     await this.run(
       'MATCH (p:Post {id: $post}) SET p.threadFetchedAt = timestamp($now), p.nextThreadCheck = timestamp($next)',
       { post: post.id, now, next: new Date(at + wait).toISOString() },
@@ -614,11 +619,29 @@ export class GraphStore {
     );
   }
 
-  /** The logged-in user's own reactions, from the activity log. */
-  /** Store your reactions; returns how many were not already in the graph. */
-  async ingestReactions(userId: string, activities: Activity[], now: string): Promise<number> {
-    let count = 0;
+  /**
+   * Store your activity log: reactions become REACTED edges, and comments stamp the post's
+   * youCommentedAt so its thread (with any replies to you) is loaded ahead of everything else.
+   * Returns how many reactions and commented posts were new to the graph.
+   */
+  async ingestActivity(
+    userId: string,
+    activities: Activity[],
+    now: string,
+  ): Promise<{ reactions: number; comments: number }> {
+    let reactions = 0;
+    let comments = 0;
     for (const activity of activities) {
+      if (activity.kind === 'comment') {
+        const [row] = await this.run(
+          `MERGE (p:Post {id: $post}) ON CREATE SET p.firstSeen = timestamp($now), p.lastSeen = timestamp($now)
+           WITH p WHERE p.youCommentedAt IS NULL OR p.youCommentedAt < timestamp($at)
+           SET p.youCommentedAt = timestamp($at) RETURN count(p) AS n`,
+          { post: activity.postId, now, at: activity.at ?? now },
+        );
+        comments += Number(row?.n ?? 0);
+        continue;
+      }
       if (!activity.kind.startsWith('reaction')) continue;
       const [existing] = await this.run(
         'MATCH (:User {id: $user})-[r:REACTED {kind: $kind}]->(:Post {id: $post}) RETURN count(r) AS n',
@@ -630,9 +653,9 @@ export class GraphStore {
          WITH p MATCH (u:User {id: $user}) MERGE (u)-[r:REACTED {kind: $kind}]->(p) SET r.at = ${TS('at')}`,
         { post: activity.postId, now, user: userId, kind: activity.kind, at: activity.at },
       );
-      count += 1;
+      reactions += 1;
     }
-    return count;
+    return { reactions, comments };
   }
 
   async saveJudgments(judgments: StoredJudgments): Promise<void> {
@@ -695,16 +718,19 @@ export class GraphStore {
   }): Promise<string[]> {
     const rows = await this.run(
       `MATCH (p:Post) WHERE p.removedAt IS NULL AND (
-         (p.threadFetchedAt IS NULL AND (p.commentCount > 0 OR p.commentCount IS NULL OR p.shareId IS NULL)
+         (p.youCommentedAt IS NOT NULL AND (p.threadFetchedAt IS NULL OR p.threadFetchedAt < p.youCommentedAt))
+         OR (p.threadFetchedAt IS NULL AND (p.commentCount > 0 OR p.commentCount IS NULL OR p.shareId IS NULL)
           AND (p.createdAt IS NULL OR p.createdAt >= timestamp($unreadSince)))
-         OR (p.threadFetchedAt IS NOT NULL AND p.createdAt >= timestamp($recheckSince) AND (
+         OR (p.threadFetchedAt IS NOT NULL
+             AND (p.createdAt >= timestamp($recheckSince) OR p.youCommentedAt >= timestamp($recheckSince)) AND (
                p.nextThreadCheck <= timestamp($now)
                OR (p.nextThreadCheck IS NULL AND p.threadFetchedAt < timestamp($refetchBefore))))
          OR (p.threadFetchedAt IS NOT NULL AND p.lastSeen > p.threadFetchedAt
              AND p.commentCount > COUNT { MATCH (c:Comment)-[:ON_POST]->(p) WHERE c.removedAt IS NULL })
        )
        RETURN p.id AS id
-       ORDER BY p.threadFetchedAt IS NULL DESC, coalesce(p.asksQuestion, 0) >= 0.5 DESC, p.commentCount DESC
+       ORDER BY coalesce(p.youCommentedAt > coalesce(p.threadFetchedAt, timestamp('1900-01-01')), false) DESC,
+         p.threadFetchedAt IS NULL DESC, coalesce(p.asksQuestion, 0) >= 0.5 DESC, p.commentCount DESC
        LIMIT $limit`,
       { ...options, unreadSince: options.unreadSince ?? '1900-01-01T00:00:00Z' },
     );

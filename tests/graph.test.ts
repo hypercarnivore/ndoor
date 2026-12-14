@@ -258,7 +258,7 @@ describe('GraphStore', () => {
       },
       NOW,
     );
-    const n = await store.ingestReactions(
+    const n = await store.ingestActivity(
       'user_42',
       [
         { kind: 'reaction_to_post', postId: 'post_T1', at: NOW, summary: '' },
@@ -266,7 +266,7 @@ describe('GraphStore', () => {
       ],
       NOW,
     );
-    expect(n).toBe(1);
+    expect(n).toEqual({ reactions: 1, comments: 1 });
     const rows = await store.run(
       "MATCH (:User {id: 'user_42'})-[r:REACTED]->(p:Post) RETURN p.id AS id, r.kind AS kind",
     );
