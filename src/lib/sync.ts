@@ -190,6 +190,8 @@ export interface SyncOptions {
    * a question, so judging new posts here lets them compete for slots in the run that found them.
    */
   beforeThreads?: () => Promise<void>;
+  /** Read every `activityPages` page now, even if not due or already caught up (backfills older comments). */
+  backfillActivity?: boolean;
 }
 
 class Stop extends Error {}
@@ -472,7 +474,7 @@ export async function syncGraph(api: SyncApi, store: GraphStore, options: SyncOp
   if (meId && me.secureUserId && limits.activityPages > 0) {
     const secureId = me.secureUserId;
     await phase('activity log', async () => {
-      if (!(await due('activity'))) {
+      if (!options.backfillActivity && !(await due('activity'))) {
         stats.feedsSkipped += 1;
         return;
       }
@@ -491,7 +493,7 @@ export async function syncGraph(api: SyncApi, store: GraphStore, options: SyncOp
         const added = reactions + comments;
         fresh += added;
         // Newest first: a page with nothing new means the rest is already stored.
-        if (added === 0) {
+        if (added === 0 && !options.backfillActivity) {
           await pages.return(undefined);
           break;
         }

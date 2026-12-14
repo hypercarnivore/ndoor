@@ -494,7 +494,7 @@ program
   )
   .option(
     '--activity <pages>',
-    'Pages of your activity log to read (default from the preset: 1, 5, or 50); raise it once to backfill older comments',
+    'Read this many pages of your activity log now, past ones already stored, to backfill older comments (default from the preset: 1, 5, or 50, stopping once caught up)',
     parseCount,
   )
   .option('--open-groups', 'Also read open groups nearby that you have not joined (skipped by default)')
@@ -536,6 +536,7 @@ program
           const sync = await syncGraph(api, store, {
             limits,
             log,
+            backfillActivity: commandOptions.activity !== undefined,
             ...(analyzer && {
               beforeThreads: async () => {
                 const judged = await judgePosts(store, analyzer, 5000, log);

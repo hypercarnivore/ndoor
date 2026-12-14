@@ -239,6 +239,27 @@ describe('syncGraph', () => {
     expect(calls.filter((call) => call.startsWith('post:'))).toEqual(['post:post_Q']);
   });
 
+  it('backfills older pages of your activity log only when asked', async () => {
+    const pages = [
+      [{ kind: 'reaction_to_post' as const, postId: 'post_A', at: '2026-10-10T00:00:00Z', summary: '' }],
+      [{ kind: 'comment' as const, postId: 'post_OLD', at: '2026-09-01T00:00:00Z', summary: '' }],
+    ];
+    const { api } = fakeApi({
+      async *activityPages() {
+        for (const activities of pages) yield { activities, nextBefore: null, counts: null };
+      },
+    });
+    const commented = async () =>
+      (await store.run("MATCH (p:Post {id: 'post_OLD'}) RETURN p.youCommentedAt IS NOT NULL AS c"))[0]?.c ?? false;
+    // Page 1 is stored on the first run, so the next run stops there, caught up, and is not due yet.
+    await syncGraph(api, store, { limits: { ...LIMITS, activityPages: 1 }, now: NOW });
+    await syncGraph(api, store, { limits: LIMITS, now: NOW });
+    expect(await commented()).toBe(false);
+    const stats = await syncGraph(api, store, { limits: LIMITS, now: NOW, backfillActivity: true });
+    expect(stats.yourComments).toBe(1);
+    expect(await commented()).toBe(true);
+  });
+
   it('stops cleanly at the request budget', async () => {
     const { api } = fakeApi();
     const stats = await syncGraph(api, store, { limits: { ...LIMITS, maxRequests: 3 }, now: NOW });
